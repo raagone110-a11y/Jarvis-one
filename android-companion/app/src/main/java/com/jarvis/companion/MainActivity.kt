@@ -2,11 +2,13 @@ package com.jarvis.companion
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Typeface
 import android.os.BatteryManager
+import android.os.Build
 import android.os.Bundle
 import android.os.VibrationEffect
 import android.os.Vibrator
@@ -34,6 +36,7 @@ import android.hardware.camera2.CameraManager
 import android.media.AudioManager
 import android.net.Uri
 import android.provider.AlarmClock
+import android.telecom.TelecomManager
 
 class MainActivity : Activity() {
 
@@ -44,6 +47,17 @@ class MainActivity : Activity() {
     private lateinit var input: EditText
     private var tts: TextToSpeech? = null
     private var recognizer: SpeechRecognizer? = null
+
+    private val callReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == "com.jarvis.companion.INCOMING_CALL") {
+                val name = intent.getStringExtra("name") ?: "Unknown"
+                val number = intent.getStringExtra("number") ?: ""
+                val msg = if (number.isNotEmpty()) "$name ($number) se call aa raha hai" else "$name se call aa raha hai"
+                append("ULTRON", msg)
+            }
+        }
+    }
 
     private val systemPrompt =
         "You are ULTRON, a personal AI assistant. Speak naturally in Hindi or Hinglish. " +
@@ -58,11 +72,12 @@ class MainActivity : Activity() {
         "{\"action\":\"alarm\",\"hour\":6,\"minute\":30,\"label\":\"<short label>\"} , " +
         "{\"action\":\"timer\",\"seconds\":300} , " +
         "{\"action\":\"vibrate\"} , " +
-        "{\"action\":\"battery\"}. " +
+        "{\"action\":\"battery\"} , " +
+        "{\"action\":\"reject_call\"}. " +
         "Write contact names in English letters as they would be saved in a phone. " +
-        "Write the message text in the same language and style the user wanted. " +
-        "Any action JSON may include an optional note field: one short Hinglish sentence telling the user which part of the request you could NOT do (for example: you cannot press Send or answer incoming calls automatically). " +
+        "Any action JSON may include an optional note field. " +
         "You cannot automatically answer/pick incoming calls because of Android security. " +
+        "Reject call is best-effort and may not work on all phones. " +
         "For any other phone action, say politely in plain text that you cannot do it yet. " +
         "For normal conversation reply in plain text, never JSON."
 
@@ -71,8 +86,45 @@ class MainActivity : Activity() {
         tts = TextToSpeech(this) {
             if (it == TextToSpeech.SUCCESS) tts?.language = Locale("hi", "IN")
         }
+        IncomingCallReceiver.initTts(this)
+
+        // Request phone related permissions early
+        requestPhonePermissions()
+
         val key = getSharedPreferences("jarvis", Context.MODE_PRIVATE).getString("api_key", "")
         if (key.isNullOrEmpty()) showKeyScreen() else showChatScreen()
+    }
+
+    private fun requestPhonePermissions() {
+        val needed = mutableListOf<String>()
+        if (checkSelfPermission(Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED) {
+            needed.add(Manifest.permission.READ_PHONE_STATE)
+        }
+        if (checkSelfPermission(Manifest.permission.READ_CALL_LOG) != PackageManager.PERMISSION_GRANTED) {
+            needed.add(Manifest.permission.READ_CALL_LOG)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            checkSelfPermission(Manifest.permission.ANSWER_PHONE_CALLS) != PackageManager.PERMISSION_GRANTED) {
+            needed.add(Manifest.permission.ANSWER_PHONE_CALLS)
+        }
+        if (needed.isNotEmpty()) {
+            requestPermissions(needed.toTypedArray(), 10)
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        val filter = IntentFilter("com.jarvis.companion.INCOMING_CALL")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(callReceiver, filter, RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(callReceiver, filter)
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        try { unregisterReceiver(callReceiver) } catch (_: Exception) {}
     }
 
     private fun applyInsets(v: LinearLayout) {
@@ -147,7 +199,7 @@ class MainActivity : Activity() {
         root.addView(row)
         setContentView(root)
 
-        append("ULTRON", "Namaste! Main ULTRON hoon. Flashlight, alarm, call, volume, vibrate, battery — bolo kya karna hai.")
+        append("ULTRON", "Namaste! Main ULTRON hoon.\nFlashlight, alarm, call, volume, vibrate, battery, incoming call naam — sab ready hai.")
     }
 
     private fun append(who: String, msg: String) {
@@ -167,7 +219,6 @@ class MainActivity : Activity() {
         append("You", text)
         val low = text.lowercase()
 
-        // Fast local commands (no Gemini needed)
         when {
             listOf("battery", "battery status", "battery level", "battery kitni", "battery check", "phone battery").any { low.contains(it) } -> {
                 append("ULTRON", batteryText())
@@ -199,7 +250,22 @@ class MainActivity : Activity() {
                     .setNegativeButton("Cancel") { _, _ -> append("ULTRON", "Cancel kiya.") }
                     .show()
             }
+            listOf("call reject", "reject call", "call cut", "call kaato", "call katao", "reject karo").any { low.contains(it) } -> {
+                val ok = tryRejectCall()
+                append("ULTRON", if (ok) "Call reject karne ki koshish ki." else "Call reject nahi ho paya (Android restriction).")
+            }
             else -> askGemini(text)
+        }
+    }
+
+    private fun tryRejectCall(): Boolean {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val telecom = getSystemService(TELECOM_SERVICE) as TelecomManager
+                telecom.endCall()
+            } else false
+        } catch (e: Exception) {
+            false
         }
     }
 
@@ -311,6 +377,9 @@ class MainActivity : Activity() {
         if (requestCode == 2 && grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
             append("ULTRON", "Contacts permission mil gayi. Ab command dobara bolo.")
         }
+        if (requestCode == 10) {
+            append("ULTRON", "Phone permissions update ho gayi.")
+        }
     }
 
     override fun onDestroy() {
@@ -400,6 +469,13 @@ class MainActivity : Activity() {
                 append("ULTRON", batteryText())
                 return
             }
+            "reject_call" -> {
+                desc = "Incoming call reject karna hai?"
+                doIt = {
+                    if (tryRejectCall()) "Call reject karne ki koshish ki."
+                    else "Call reject nahi ho paya (Android restriction)."
+                }
+            }
             else -> {
                 append("ULTRON", "Ye kaam abhi allowed nahi hai.")
                 return
@@ -468,7 +544,7 @@ class MainActivity : Activity() {
             val cur = contentResolver.query(
                 android.net.Uri.parse("content://com.android.contacts/data/phones"),
                 arrayOf("display_name", "data1"),
-                "display_name" + " LIKE ?",
+                "display_name LIKE ?",
                 arrayOf("%$w%"),
                 null
             )
@@ -525,8 +601,7 @@ class MainActivity : Activity() {
             try {
                 startActivity(Intent(Intent.ACTION_VIEW, uri).setPackage(pkg))
                 return "WhatsApp mein msg likh diya. Send tumhe dabana hai."
-            } catch (e: Exception) {
-            }
+            } catch (e: Exception) {}
         }
         return "WhatsApp nahi khul paya."
     }
