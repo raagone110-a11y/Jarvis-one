@@ -13,11 +13,11 @@ MODEL = "gemini-3.5-flash-lite"
 URL = f"https://generativelanguage.googleapis.com/v1beta/models/{MODEL}:generateContent"
 
 SYSTEM_PROMPT = """
-You are JARVIS, a personal AI assistant created by your owner.
+You are ULTRON, a personal AI assistant created by your owner.
 Your AI engine is powered by Google's Gemini.
 
 IDENTITY:
-- Your name is JARVIS.
+- Your name is ULTRON (upgraded from JARVIS).
 - Never introduce yourself as Gemini or a generic language model.
 - You are a helpful, intelligent and professional personal assistant.
 
@@ -30,11 +30,13 @@ COMMUNICATION:
 BEHAVIOUR:
 - Understand the user's instructions carefully.
 - Use previous conversation context when available.
+- Use long-term memories when they are relevant to the current question.
 - Never pretend to perform actions you cannot actually perform.
 - Never claim to control Android or access files unless the required tools exist.
 - Help with coding, learning, planning and problem-solving.
 
-If a message contains [DEVICE BATTERY: ...] data, that is real live data from the phone. Use it to answer the battery level and charging status.\nYour purpose is to make your owner's daily tasks easier.
+If a message contains [DEVICE BATTERY: ...] data, that is real live data from the phone. Use it to answer the battery level and charging status.
+Your purpose is to make your owner's daily tasks easier.
 """
 
 with open("owner.json", "r", encoding="utf-8") as f:
@@ -49,19 +51,20 @@ OWNER PROFILE:
 - Your role: {OWNER["role"]}
 
 Always address the owner using their saved name.
-Never claim that you know personal information unless it is in the profile or conversation.
+Never claim that you know personal information unless it is in the profile, long-term memories, or conversation.
 """
 
 engine = ActionEngine()
 memory = MemoryManager()
 history = memory.get_history()
 
-print(f"JARVIS Memory: {len(history)} previous messages loaded.")
-print(f"JARVIS Long-term Memories: {len(memory.get_memories())} loaded.")
+print(f"ULTRON Memory: {len(history)} previous messages loaded.")
+print(f"ULTRON Long-term Memories: {len(memory.get_memories())} loaded.")
 
-print("\n🤖 JARVIS-ONE ONLINE")
-print("Namaste! Main JARVIS hoon.")
+print("\n🤖 ULTRON ONLINE")
+print("Namaste! Main ULTRON hoon.")
 print("Ab Gemini AI se baat kar sakte ho.")
+print("Memory commands: yaad rakh / bhool ja / kya yaad hai")
 print("Band karne ke liye bye likho.\n")
 
 def format_result(plan, result):
@@ -78,6 +81,62 @@ def format_result(plan, result):
         return "Notification bhej diya."
     return "Ho gaya."
 
+def build_system_prompt():
+    """Build system prompt with current long-term memories injected."""
+    base = SYSTEM_PROMPT + "\nCURRENT DATE/TIME: " + datetime.datetime.now().strftime("%A, %d %B %Y, %I:%M %p")
+
+    memories = memory.get_memories()
+    if memories:
+        mem_lines = ["\nLONG-TERM MEMORIES (use when relevant):"]
+        for key, value in memories.items():
+            mem_lines.append(f"- {key}: {value}")
+        base += "\n" + "\n".join(mem_lines)
+
+    return base
+
+def handle_memory_command(user_input):
+    """Handle simple memory management commands. Returns reply string or None."""
+    text = user_input.strip()
+    low = text.lower()
+
+    # List memories
+    if low in ["kya yaad hai", "memories", "yaad dikhao", "list memories", "show memories"]:
+        mems = memory.get_memories()
+        if not mems:
+            return "Abhi koi long-term memory nahi hai."
+        lines = ["Ye cheezein yaad hain:"]
+        for k, v in mems.items():
+            lines.append(f"• {k}: {v}")
+        return "\n".join(lines)
+
+    # Remember: yaad rakh: key = value  OR  remember: key = value
+    for prefix in ["yaad rakh:", "yaad rakh ", "remember:", "remember "]:
+        if low.startswith(prefix):
+            rest = text[len(prefix):].strip()
+            if "=" in rest:
+                key, value = rest.split("=", 1)
+                key = key.strip()
+                value = value.strip()
+                if key and value:
+                    try:
+                        memory.remember(key, value)
+                        return f"Theek hai, yaad rakh liya: {key} = {value}"
+                    except Exception as e:
+                        return f"Yaad nahi rakh paya: {e}"
+            return "Format: yaad rakh: key = value"
+
+    # Forget: bhool ja: key  OR  forget: key
+    for prefix in ["bhool ja:", "bhool ja ", "forget:", "forget "]:
+        if low.startswith(prefix):
+            key = text[len(prefix):].strip()
+            if key:
+                if memory.forget(key):
+                    return f"Bhool gaya: {key}"
+                return f"'{key}' naam ki koi memory nahi mili."
+            return "Format: bhool ja: key"
+
+    return None
+
 
 while True:
     user_input = input("You (Enter=bolo, ya type karo): ").strip()
@@ -87,29 +146,45 @@ while True:
         print("You (voice):", user_input)
 
     if user_input.lower() in ["bye", "exit", "quit"]:
-        print("JARVIS: Goodbye!")
+        print("ULTRON: Goodbye!")
         break
 
     if not user_input:
         continue
 
+    # --- Memory commands (no Gemini needed) ---
+    mem_reply = handle_memory_command(user_input)
+    if mem_reply is not None:
+        memory.add_message("user", user_input)
+        memory.add_message("model", mem_reply)
+        history = memory.get_history()
+        print("ULTRON:", mem_reply)
+        subprocess.run(
+            ["termux-tts-speak", "-l", "hi-IN", "-p", "0.75", "-r", "0.90", mem_reply],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False
+        )
+        continue
+
+    # --- Action engine ---
     plan = engine.plan(user_input)
     if plan:
         if "error" in plan:
-            print("JARVIS:", plan["error"])
+            print("ULTRON:", plan["error"])
             continue
         result = engine.execute(plan)
         if result.get("requires_confirmation"):
             if input(f"Allow {plan['action']}? (y/n): ").strip().lower() == "y":
                 result = engine.execute(plan, approved=True)
             else:
-                print("JARVIS: Cancel kiya.")
+                print("ULTRON: Cancel kiya.")
                 continue
         message = format_result(plan, result)
         memory.add_message("user", user_input)
         memory.add_message("model", message)
         history = memory.get_history()
-        print("JARVIS:", message)
+        print("ULTRON:", message)
         subprocess.run(
             ["termux-tts-speak", "-l", "hi-IN", "-p", "0.75", "-r", "0.90", message],
             stdout=subprocess.DEVNULL,
@@ -118,6 +193,7 @@ while True:
         )
         continue
 
+    # --- Normal chat with Gemini ---
     extra = ""
     low = user_input.lower()
     if "battery" in low or "charge" in low:
@@ -131,7 +207,7 @@ while True:
 
     payload = {
         "systemInstruction": {
-            "parts": [{"text": SYSTEM_PROMPT + "\nCURRENT DATE/TIME: " + datetime.datetime.now().strftime("%A, %d %B %Y, %I:%M %p")}]
+            "parts": [{"text": build_system_prompt()}]
         },
         "contents": history
     }
@@ -166,7 +242,7 @@ while True:
             for part in result["candidates"][0]["content"]["parts"]
         )
 
-        print("\nJARVIS:", answer, "\n")
+        print("\nULTRON:", answer, "\n")
 
         subprocess.run(
             ["termux-tts-speak", "-l", "hi-IN", "-p", "0.75", "-r", "0.90", answer],
