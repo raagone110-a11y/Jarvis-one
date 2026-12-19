@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - main
+      - ultron-dev
     paths:
       - 'android-companion/**'
       - '.github/workflows/build-android.yml'
@@ -27,6 +28,7 @@ jobs:
         uses: android-actions/setup-android@v3
         with:
           packages: 'platform-tools'
+
       - name: Install Android SDK packages
         run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
 
@@ -42,6 +44,6 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: JARVIS-Companion-Debug-APK
+          name: ULTRON-Companion-Debug-APK
           path: android-companion/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
