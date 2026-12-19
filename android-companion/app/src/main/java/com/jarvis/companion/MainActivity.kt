@@ -1,11 +1,11 @@
 package com.jarvis.companion
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.graphics.Color
 import android.graphics.Typeface
 import android.os.BatteryManager
 import android.os.Build
@@ -40,11 +40,12 @@ import android.telecom.TelecomManager
 
 class MainActivity : Activity() {
 
-    private val model = "gemini-3.5-flash-lite"
+    private val model = "gemini-2.0-flash"
     private val history = JSONArray()
     private lateinit var chatText: TextView
     private lateinit var scroll: ScrollView
     private lateinit var input: EditText
+    private lateinit var statusText: TextView
     private var tts: TextToSpeech? = null
     private var recognizer: SpeechRecognizer? = null
 
@@ -55,6 +56,27 @@ class MainActivity : Activity() {
                 val number = intent.getStringExtra("number") ?: ""
                 val msg = if (number.isNotEmpty()) "$name ($number) se call aa raha hai" else "$name se call aa raha hai"
                 append("ULTRON", msg)
+            }
+        }
+    }
+
+    private val stateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == UltronService.ACTION_STATE) {
+                val state = intent.getStringExtra(UltronService.EXTRA_STATE) ?: ""
+                val msg = intent.getStringExtra(UltronService.EXTRA_MESSAGE) ?: ""
+                runOnUiThread {
+                    if (::statusText.isInitialized) {
+                        statusText.text = "$state • $msg"
+                        statusText.setTextColor(when (state) {
+                            "STANDBY" -> Color.parseColor("#3FB950")
+                            "LISTENING_CMD", "ACKNOWLEDGING" -> Color.parseColor("#58A6FF")
+                            "PROCESSING", "SPEAKING" -> Color.parseColor("#D29922")
+                            "ERROR" -> Color.parseColor("#F85149")
+                            else -> Color.parseColor("#8B949E")
+                        })
+                    }
+                }
             }
         }
     }
@@ -90,16 +112,67 @@ class MainActivity : Activity() {
         requestPhonePermissions()
 
         val key = getSharedPreferences("jarvis", Context.MODE_PRIVATE).getString("api_key", "")
-        if (key.isNullOrEmpty()) showKeyScreen() else showChatScreen()
+        if (key.isNullOrEmpty()) showKeyScreen() else {
+            showChatScreen()
+            handleVoiceCommandExtra(intent)
+        }
+    }
+
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleVoiceCommandExtra(intent)
+    }
+
+    private fun handleVoiceCommandExtra(intent: Intent?) {
+        val cmd = intent?.getStringExtra("voice_command")?.trim()
+        if (!cmd.isNullOrEmpty()) {
+            intent?.removeExtra("voice_command")
+            if (::statusText.isInitialized) {
+                statusText.text = "Command from wake-word: ${cmd.take(30)}"
+                statusText.setTextColor(Color.parseColor("#58A6FF"))
+            }
+            // Treat as if user typed/spoke it
+            append("You", cmd)
+            val low = cmd.lowercase()
+            when {
+                listOf("battery", "battery status", "battery level", "battery kitni", "battery check", "phone battery").any { low.contains(it) } -> {
+                    append("ULTRON", batteryText())
+                }
+                listOf("vibrate", "phone vibrate", "vibrate phone").any { low.contains(it) } -> {
+                    vibratePhone()
+                    append("ULTRON", "Phone vibrate kar diya.")
+                }
+                listOf("flashlight on", "torch on", "flash on", "light on", "flashlight on karo", "torch on karo").any { low.contains(it) } -> {
+                    append("ULTRON", setFlashlight(true))
+                }
+                listOf("flashlight off", "torch off", "flash off", "light off", "flashlight off karo", "torch off karo", "flashlight band", "torch band").any { low.contains(it) } -> {
+                    append("ULTRON", setFlashlight(false))
+                }
+                listOf("volume up", "volume badhao", "awaz badhao", "sound badhao").any { low.contains(it) } -> {
+                    append("ULTRON", changeVolume(true, 2))
+                }
+                listOf("volume down", "volume kam", "awaz kam", "sound kam").any { low.contains(it) } -> {
+                    append("ULTRON", changeVolume(false, 2))
+                }
+                else -> askGemini(cmd)
+            }
+        }
     }
 
     private fun requestPhonePermissions() {
         val needed = mutableListOf<String>()
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            needed.add(Manifest.permission.RECORD_AUDIO)
+        }
         if (checkSelfPermission(Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED) {
             needed.add(Manifest.permission.READ_PHONE_STATE)
         }
         if (checkSelfPermission(Manifest.permission.READ_CALL_LOG) != PackageManager.PERMISSION_GRANTED) {
             needed.add(Manifest.permission.READ_CALL_LOG)
+        }
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            needed.add(Manifest.permission.POST_NOTIFICATIONS)
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
             checkSelfPermission(Manifest.permission.ANSWER_PHONE_CALLS) != PackageManager.PERMISSION_GRANTED) {
@@ -112,17 +185,21 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        val filter = IntentFilter("com.jarvis.companion.INCOMING_CALL")
+        val callFilter = IntentFilter("com.jarvis.companion.INCOMING_CALL")
+        val stateFilter = IntentFilter(UltronService.ACTION_STATE)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            registerReceiver(callReceiver, filter, RECEIVER_NOT_EXPORTED)
+            registerReceiver(callReceiver, callFilter, RECEIVER_NOT_EXPORTED)
+            registerReceiver(stateReceiver, stateFilter, RECEIVER_NOT_EXPORTED)
         } else {
-            registerReceiver(callReceiver, filter)
+            registerReceiver(callReceiver, callFilter)
+            registerReceiver(stateReceiver, stateFilter)
         }
     }
 
     override fun onPause() {
         super.onPause()
         try { unregisterReceiver(callReceiver) } catch (_: Exception) {}
+        try { unregisterReceiver(stateReceiver) } catch (_: Exception) {}
     }
 
     private fun applyInsets(v: LinearLayout) {
@@ -136,14 +213,18 @@ class MainActivity : Activity() {
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
+            setBackgroundColor(Color.parseColor("#0D1117"))
         }
         applyInsets(layout)
         val label = TextView(this).apply {
             text = "Gemini API key daalo (sirf is phone me save hogi)"
+            setTextColor(Color.WHITE)
             textSize = 16f
         }
         val keyInput = EditText(this).apply {
             hint = "API key"
+            setHintTextColor(Color.GRAY)
+            setTextColor(Color.WHITE)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
         }
         val save = Button(this).apply {
@@ -164,20 +245,37 @@ class MainActivity : Activity() {
     }
 
     private fun showChatScreen() {
-        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#0D1117"))
+        }
         applyInsets(root)
 
         val title = TextView(this).apply {
             text = "ULTRON"
             textSize = 22f
             typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#58A6FF"))
         }
-        chatText = TextView(this).apply { textSize = 16f }
+
+        statusText = TextView(this).apply {
+            text = "Service: IDLE"
+            textSize = 13f
+            setTextColor(Color.parseColor("#8B949E"))
+            setPadding(0, 8, 0, 8)
+        }
+
+        chatText = TextView(this).apply {
+            textSize = 15f
+            setTextColor(Color.parseColor("#C9D1D9"))
+        }
         scroll = ScrollView(this).apply { addView(chatText) }
 
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         input = EditText(this).apply {
             hint = "Kuch likho ya bolo..."
+            setHintTextColor(Color.GRAY)
+            setTextColor(Color.WHITE)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
         }
         val send = Button(this).apply {
@@ -192,12 +290,56 @@ class MainActivity : Activity() {
         row.addView(mic)
         row.addView(send)
 
+        // BG controls
+        val bgRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 12, 0, 0)
+        }
+        val startBg = Button(this).apply {
+            text = "Start BG Listen"
+            setOnClickListener { startBackgroundService(true) }
+        }
+        val stopBg = Button(this).apply {
+            text = "Stop BG"
+            setOnClickListener { stopBackgroundService() }
+        }
+        bgRow.addView(startBg, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        bgRow.addView(stopBg, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+
         root.addView(title)
+        root.addView(statusText)
         root.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         root.addView(row)
+        root.addView(bgRow)
         setContentView(root)
 
-        append("ULTRON", "Namaste! Main ULTRON hoon. Bolo, main sun raha hoon.")
+        append("ULTRON", "Namaste! Main ULTRON hoon. Start BG Listen dabao, phir kahin se bhi \"Hey ULTRON\" bolo.")
+    }
+
+    private fun startBackgroundService(listen: Boolean) {
+        try {
+            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1)
+                return
+            }
+            val svc = Intent(this, UltronService::class.java).apply {
+                if (listen) action = UltronService.ACTION_START_LISTEN
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(svc) else startService(svc)
+            statusText.text = "Starting BG Listen..."
+            statusText.setTextColor(Color.parseColor("#58A6FF"))
+        } catch (e: Exception) {
+            statusText.text = "Service error: ${e.message}"
+            statusText.setTextColor(Color.parseColor("#F85149"))
+        }
+    }
+
+    private fun stopBackgroundService() {
+        try {
+            startService(Intent(this, UltronService::class.java).apply { action = UltronService.ACTION_STOP })
+            statusText.text = "Service stopped"
+            statusText.setTextColor(Color.parseColor("#8B949E"))
+        } catch (_: Exception) {}
     }
 
     private fun append(who: String, msg: String) {
@@ -217,7 +359,6 @@ class MainActivity : Activity() {
         append("You", text)
         val low = text.lowercase()
 
-        // === HANDS-FREE: No confirmation for safe actions ===
         when {
             listOf("battery", "battery status", "battery level", "battery kitni", "battery check", "phone battery").any { low.contains(it) } -> {
                 append("ULTRON", batteryText())
@@ -270,7 +411,12 @@ class MainActivity : Activity() {
 
     private fun vibratePhone() {
         val v = getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
-        v.vibrate(VibrationEffect.createOneShot(150, VibrationEffect.DEFAULT_AMPLITUDE))
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            v.vibrate(VibrationEffect.createOneShot(150, VibrationEffect.DEFAULT_AMPLITUDE))
+        } else {
+            @Suppress("DEPRECATION")
+            v.vibrate(150)
+        }
     }
 
     private fun askGemini(text: String) {
@@ -361,9 +507,11 @@ class MainActivity : Activity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == 1 && grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) startListening()
-        if (requestCode == 2 && grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
-            append("ULTRON", "Contacts permission mil gayi. Ab command dobara bolo.")
+        if (requestCode == 1 && grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
+            startListening()
+        }
+        if (requestCode == 10 && grantResults.isNotEmpty()) {
+            // permissions granted
         }
     }
 
@@ -384,7 +532,6 @@ class MainActivity : Activity() {
         }
     }
 
-    // Gemini actions - also NO confirmation for safe ones
     private fun handleAction(a: JSONObject) {
         when (a.optString("action")) {
             "open_app" -> {
@@ -418,7 +565,6 @@ class MainActivity : Activity() {
                     append("ULTRON", "Kisko kya msg bhejna hai, ye samajh nahi aaya.")
                     return
                 }
-                // WhatsApp still opens dialer-like, user has to press Send
                 append("ULTRON", withContact(c) { num -> sendWhatsApp(num, t) })
             }
             "call" -> {
@@ -502,42 +648,31 @@ class MainActivity : Activity() {
         val words = listOf(name) + name.split(" ").filter { it.length >= 3 && it.lowercase() !in skipWords }
         for (w in words) {
             val cur = contentResolver.query(
-                android.net.Uri.parse("content://com.android.contacts/data/phones"),
+                Uri.parse("content://com.android.contacts/data/phones"),
                 arrayOf("display_name", "data1"),
-                "display_name LIKE ?",
-                arrayOf("%$w%"),
-                null
+                "display_name LIKE ?", arrayOf("%$w%"), null
             )
             cur?.use {
                 while (it.moveToNext()) {
-                    val raw = it.getString(1)
-                    if (raw != null) {
-                        val num = raw.filter { ch -> ch.isDigit() || ch == '+' }
-                        val key = num.filter { ch -> ch.isDigit() }.takeLast(10)
-                        if (key.isNotEmpty() && !out.containsKey(key)) {
-                            out[key] = Pair(it.getString(0) ?: "", num)
-                        }
-                    }
+                    val n = it.getString(0) ?: continue
+                    val num = it.getString(1) ?: continue
+                    out[n + num] = n to num
                 }
             }
-            if (out.isNotEmpty()) break
         }
         return out.values.toList()
     }
 
     private fun withContact(name: String, done: (String) -> String): String {
-        if (name.isEmpty()) return "Contact ka naam samajh nahi aaya."
         if (checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.READ_CONTACTS), 2)
-            return "Contacts ki permission do, phir wahi command dobara bolo."
+            return "Contacts permission chahiye. Allow karke dobara bolo."
         }
         val found = findContacts(name)
         if (found.isEmpty()) return "\"$name\" naam ka contact nahi mila."
         if (found.size == 1) return done(found[0].second)
-        val list = found.take(6)
-        // Multiple contacts - still need selection, but we announce
         append("ULTRON", "Kai contacts mile. Pehla wala use kar raha hoon.")
-        return done(list[0].second)
+        return done(found[0].second)
     }
 
     private fun waNumber(raw: String): String {
