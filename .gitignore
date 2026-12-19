@@ -13,3 +13,4 @@ __pycache__/
 *-backup
 *.memory-backup
 owner.json
+jarvis_long_term_memory.json

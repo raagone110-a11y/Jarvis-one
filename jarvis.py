@@ -7,6 +7,7 @@ import urllib.error
 from config import GEMINI_API_KEY
 from listen import listen
 from core.action_engine import ActionEngine
+from core.memory_manager import MemoryManager
 
 MODEL = "gemini-3.5-flash-lite"
 URL = f"https://generativelanguage.googleapis.com/v1beta/models/{MODEL}:generateContent"
@@ -51,18 +52,12 @@ Always address the owner using their saved name.
 Never claim that you know personal information unless it is in the profile or conversation.
 """
 
-MEMORY_FILE = "jarvis_memory.json"
 engine = ActionEngine()
-
-try:
-    with open(MEMORY_FILE, "r", encoding="utf-8") as f:
-        history = json.load(f)
-    if not isinstance(history, list):
-        history = []
-except (FileNotFoundError, json.JSONDecodeError):
-    history = []
+memory = MemoryManager()
+history = memory.get_history()
 
 print(f"JARVIS Memory: {len(history)} previous messages loaded.")
+print(f"JARVIS Long-term Memories: {len(memory.get_memories())} loaded.")
 
 print("\n🤖 JARVIS-ONE ONLINE")
 print("Namaste! Main JARVIS hoon.")
@@ -111,6 +106,9 @@ while True:
                 print("JARVIS: Cancel kiya.")
                 continue
         message = format_result(plan, result)
+        memory.add_message("user", user_input)
+        memory.add_message("model", message)
+        history = memory.get_history()
         print("JARVIS:", message)
         subprocess.run(
             ["termux-tts-speak", "-l", "hi-IN", "-p", "0.75", "-r", "0.90", message],
@@ -128,10 +126,8 @@ while True:
             extra = "\n[DEVICE BATTERY: " + out + "]"
         except Exception:
             pass
-    history.append({
-        "role": "user",
-        "parts": [{"text": user_input + extra}]
-    })
+    memory.add_message("user", user_input + extra)
+    history = memory.get_history()
 
     payload = {
         "systemInstruction": {
@@ -179,21 +175,16 @@ while True:
             check=False
         )
 
-        history.append({
-            "role": "model",
-            "parts": [{"text": answer}]
-        })
-
-        history = history[-30:]
-
-        with open(MEMORY_FILE, "w", encoding="utf-8") as f:
-            json.dump(history, f, ensure_ascii=False, indent=2)
+        memory.add_message("model", answer)
+        history = memory.get_history()
 
     except urllib.error.HTTPError as e:
         print("\nAPI Error:", e.code)
         print(e.read().decode("utf-8", errors="replace"))
-        history.pop()
+        memory.remove_last_user_message()
+        history = memory.get_history()
 
     except Exception as e:
         print("\nError:", str(e))
-        history.pop()
+        memory.remove_last_user_message()
+        history = memory.get_history()
