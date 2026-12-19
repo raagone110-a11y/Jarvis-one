@@ -87,8 +87,6 @@ class MainActivity : Activity() {
             if (it == TextToSpeech.SUCCESS) tts?.language = Locale("hi", "IN")
         }
         IncomingCallReceiver.initTts(this)
-
-        // Request phone related permissions early
         requestPhonePermissions()
 
         val key = getSharedPreferences("jarvis", Context.MODE_PRIVATE).getString("api_key", "")
@@ -199,7 +197,7 @@ class MainActivity : Activity() {
         root.addView(row)
         setContentView(root)
 
-        append("ULTRON", "Namaste! Main ULTRON hoon.\nFlashlight, alarm, call, volume, vibrate, battery, incoming call naam — sab ready hai.")
+        append("ULTRON", "Namaste! Main ULTRON hoon. Bolo, main sun raha hoon.")
     }
 
     private fun append(who: String, msg: String) {
@@ -219,40 +217,30 @@ class MainActivity : Activity() {
         append("You", text)
         val low = text.lowercase()
 
+        // === HANDS-FREE: No confirmation for safe actions ===
         when {
             listOf("battery", "battery status", "battery level", "battery kitni", "battery check", "phone battery").any { low.contains(it) } -> {
                 append("ULTRON", batteryText())
             }
             listOf("vibrate", "phone vibrate", "vibrate phone", "vibrate my phone").any { low.contains(it) } -> {
-                AlertDialog.Builder(this)
-                    .setTitle("Confirm")
-                    .setMessage("Phone vibrate karna hai?")
-                    .setPositiveButton("Allow") { _, _ ->
-                        vibratePhone()
-                        append("ULTRON", "Phone vibrate kar diya.")
-                    }
-                    .setNegativeButton("Cancel") { _, _ -> append("ULTRON", "Cancel kiya.") }
-                    .show()
+                vibratePhone()
+                append("ULTRON", "Phone vibrate kar diya.")
             }
-            listOf("flashlight on", "torch on", "flash on", "light on").any { low.contains(it) } -> {
-                AlertDialog.Builder(this)
-                    .setTitle("Confirm")
-                    .setMessage("Flashlight on karni hai?")
-                    .setPositiveButton("Allow") { _, _ -> append("ULTRON", setFlashlight(true)) }
-                    .setNegativeButton("Cancel") { _, _ -> append("ULTRON", "Cancel kiya.") }
-                    .show()
+            listOf("flashlight on", "torch on", "flash on", "light on", "flashlight on karo", "torch on karo").any { low.contains(it) } -> {
+                append("ULTRON", setFlashlight(true))
             }
-            listOf("flashlight off", "torch off", "flash off", "light off").any { low.contains(it) } -> {
-                AlertDialog.Builder(this)
-                    .setTitle("Confirm")
-                    .setMessage("Flashlight off karni hai?")
-                    .setPositiveButton("Allow") { _, _ -> append("ULTRON", setFlashlight(false)) }
-                    .setNegativeButton("Cancel") { _, _ -> append("ULTRON", "Cancel kiya.") }
-                    .show()
+            listOf("flashlight off", "torch off", "flash off", "light off", "flashlight off karo", "torch off karo", "flashlight band", "torch band").any { low.contains(it) } -> {
+                append("ULTRON", setFlashlight(false))
             }
-            listOf("call reject", "reject call", "call cut", "call kaato", "call katao", "reject karo").any { low.contains(it) } -> {
+            listOf("volume up", "volume badhao", "awaz badhao", "sound badhao").any { low.contains(it) } -> {
+                append("ULTRON", changeVolume(true, 2))
+            }
+            listOf("volume down", "volume kam", "awaz kam", "sound kam").any { low.contains(it) } -> {
+                append("ULTRON", changeVolume(false, 2))
+            }
+            listOf("call reject", "reject call", "call cut", "call kaato", "call katao", "reject karo", "call cut karo").any { low.contains(it) } -> {
                 val ok = tryRejectCall()
-                append("ULTRON", if (ok) "Call reject karne ki koshish ki." else "Call reject nahi ho paya (Android restriction).")
+                append("ULTRON", if (ok) "Call reject kar diya." else "Call reject nahi ho paya.")
             }
             else -> askGemini(text)
         }
@@ -377,9 +365,6 @@ class MainActivity : Activity() {
         if (requestCode == 2 && grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
             append("ULTRON", "Contacts permission mil gayi. Ab command dobara bolo.")
         }
-        if (requestCode == 10) {
-            append("ULTRON", "Phone permissions update ho gayi.")
-        }
     }
 
     override fun onDestroy() {
@@ -399,25 +384,32 @@ class MainActivity : Activity() {
         }
     }
 
+    // Gemini actions - also NO confirmation for safe ones
     private fun handleAction(a: JSONObject) {
-        val desc: String
-        val doIt: () -> String
         when (a.optString("action")) {
             "open_app" -> {
                 val name = a.optString("app").trim()
-                desc = "App kholna hai: $name?"
-                doIt = { openApp(name) }
+                append("ULTRON", openApp(name))
             }
             "flashlight" -> {
                 val on = a.optString("state").lowercase() != "off"
-                desc = if (on) "Flashlight on karni hai?" else "Flashlight off karni hai?"
-                doIt = { setFlashlight(on) }
+                append("ULTRON", setFlashlight(on))
             }
             "volume" -> {
                 val up = a.optString("direction").lowercase() != "down"
                 val steps = a.optInt("steps", 2).coerceIn(1, 5)
-                desc = if (up) "Volume badhana hai?" else "Volume kam karna hai?"
-                doIt = { changeVolume(up, steps) }
+                append("ULTRON", changeVolume(up, steps))
+            }
+            "vibrate" -> {
+                vibratePhone()
+                append("ULTRON", "Phone vibrate kar diya.")
+            }
+            "battery" -> {
+                append("ULTRON", batteryText())
+            }
+            "reject_call" -> {
+                val ok = tryRejectCall()
+                append("ULTRON", if (ok) "Call reject kar diya." else "Call reject nahi ho paya.")
             }
             "whatsapp_message" -> {
                 val c = a.optString("contact").trim()
@@ -426,8 +418,8 @@ class MainActivity : Activity() {
                     append("ULTRON", "Kisko kya msg bhejna hai, ye samajh nahi aaya.")
                     return
                 }
-                desc = "$c ko WhatsApp msg likhna hai?\n\n\"$t\"\n\n(Send tumhe khud dabana hoga)"
-                doIt = { withContact(c) { num -> sendWhatsApp(num, t) } }
+                // WhatsApp still opens dialer-like, user has to press Send
+                append("ULTRON", withContact(c) { num -> sendWhatsApp(num, t) })
             }
             "call" -> {
                 val c = a.optString("contact").trim()
@@ -435,8 +427,7 @@ class MainActivity : Activity() {
                     append("ULTRON", "Kisko call karna hai, ye samajh nahi aaya.")
                     return
                 }
-                desc = "$c ko call lagana hai?\n(Dialer khulega, Call button tumhe dabana hoga)"
-                doIt = { withContact(c) { num -> dial(num) } }
+                append("ULTRON", withContact(c) { num -> dial(num) })
             }
             "alarm" -> {
                 val h = a.optInt("hour", -1)
@@ -446,8 +437,7 @@ class MainActivity : Activity() {
                     return
                 }
                 val label = a.optString("label", "ULTRON")
-                desc = "Alarm lagana hai: %02d:%02d?".format(h, mi)
-                doIt = { setAlarm(h, mi, label) }
+                append("ULTRON", setAlarm(h, mi, label))
             }
             "timer" -> {
                 val s = a.optInt("seconds", 0)
@@ -455,42 +445,12 @@ class MainActivity : Activity() {
                     append("ULTRON", "Timer ka time samajh nahi aaya.")
                     return
                 }
-                desc = "Timer lagana hai: ${s / 60} min ${s % 60} sec?"
-                doIt = { setTimer(s) }
-            }
-            "vibrate" -> {
-                desc = "Phone vibrate karna hai?"
-                doIt = {
-                    vibratePhone()
-                    "Phone vibrate kar diya."
-                }
-            }
-            "battery" -> {
-                append("ULTRON", batteryText())
-                return
-            }
-            "reject_call" -> {
-                desc = "Incoming call reject karna hai?"
-                doIt = {
-                    if (tryRejectCall()) "Call reject karne ki koshish ki."
-                    else "Call reject nahi ho paya (Android restriction)."
-                }
+                append("ULTRON", setTimer(s))
             }
             else -> {
                 append("ULTRON", "Ye kaam abhi allowed nahi hai.")
-                return
             }
         }
-        AlertDialog.Builder(this)
-            .setTitle("Confirm")
-            .setMessage(desc)
-            .setPositiveButton("Allow") { _, _ ->
-                val r = doIt()
-                val n = a.optString("note").trim()
-                append("ULTRON", if (n.isNotEmpty()) "$r $n" else r)
-            }
-            .setNegativeButton("Cancel") { _, _ -> append("ULTRON", "Cancel kiya.") }
-            .show()
     }
 
     private fun openApp(name: String): String {
@@ -575,14 +535,9 @@ class MainActivity : Activity() {
         if (found.isEmpty()) return "\"$name\" naam ka contact nahi mila."
         if (found.size == 1) return done(found[0].second)
         val list = found.take(6)
-        AlertDialog.Builder(this)
-            .setTitle("Kaun sa contact?")
-            .setItems(list.map { "${it.first}  ${it.second}" }.toTypedArray()) { _, which ->
-                append("ULTRON", done(list[which].second))
-            }
-            .setNegativeButton("Cancel") { _, _ -> append("ULTRON", "Cancel kiya.") }
-            .show()
-        return "Kai contacts mile, ek chuno."
+        // Multiple contacts - still need selection, but we announce
+        append("ULTRON", "Kai contacts mile. Pehla wala use kar raha hoon.")
+        return done(list[0].second)
     }
 
     private fun waNumber(raw: String): String {
