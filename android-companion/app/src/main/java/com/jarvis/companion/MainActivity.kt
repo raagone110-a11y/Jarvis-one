@@ -318,8 +318,19 @@ class MainActivity : Activity() {
 
     private fun startBackgroundService(listen: Boolean) {
         try {
+            val needed = mutableListOf<String>()
             if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-                requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1)
+                needed.add(Manifest.permission.RECORD_AUDIO)
+            }
+            if (Build.VERSION.SDK_INT >= 33 &&
+                checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            ) {
+                needed.add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+            if (needed.isNotEmpty()) {
+                requestPermissions(needed.toTypedArray(), 1)
+                statusText.text = "Permission allow karo, phir Start dabao"
+                statusText.setTextColor(Color.parseColor("#F0A500"))
                 return
             }
             val svc = Intent(this, UltronService::class.java).apply {
@@ -507,11 +518,24 @@ class MainActivity : Activity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == 1 && grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
-            startListening()
+        if (requestCode == 1) {
+            val granted = grantResults.isNotEmpty() && grantResults.all { it == PackageManager.PERMISSION_GRANTED }
+            if (granted) {
+                // Prefer starting BG service if user was trying to enable hands-free
+                if (::statusText.isInitialized && statusText.text.toString().contains("Permission", ignoreCase = true)) {
+                    startBackgroundService(true)
+                } else {
+                    startListening()
+                }
+            } else {
+                if (::statusText.isInitialized) {
+                    statusText.text = "Mic / notification permission denied"
+                    statusText.setTextColor(Color.parseColor("#F85149"))
+                }
+            }
         }
         if (requestCode == 10 && grantResults.isNotEmpty()) {
-            // permissions granted
+            // general permissions granted
         }
     }
 
