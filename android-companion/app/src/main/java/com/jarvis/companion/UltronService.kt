@@ -180,21 +180,39 @@ class UltronService : Service() {
     }
 
     private fun startListeningInternal() {
-        if (listening.getAndSet(true)) {
-            Log.i(TAG, "Already listening – skip duplicate start")
-            return
+        // If a previous start is stuck (listening=true but not in a live state), force reset
+        if (listening.get()) {
+            val s = state.get()
+            if (s == State.STANDBY || s == State.ACKNOWLEDGING || s == State.LISTENING_CMD
+                || s == State.PROCESSING || s == State.SPEAKING) {
+                Log.i(TAG, "Already listening in state $s – skip duplicate start")
+                updateNotification(stateLabel(s), "Already running")
+                return
+            }
+            Log.w(TAG, "Stuck in state $s with listening=true – forcing restart")
+            stopListeningInternal()
         }
-        Thread {
+        listening.set(true)
+        updateNotification("ULTRON", "Loading offline model...")
+        Thread({
             try {
                 ensureModel()
+                if (!listening.get()) return@Thread
+                updateNotification("ULTRON", "Starting microphone...")
                 startVoskLoop()
+                if (!listening.get()) return@Thread
                 setState(State.STANDBY, "Say \"Hey ULTRON\"")
             } catch (e: Exception) {
                 Log.e(TAG, "Listen start failed", e)
-                setState(State.ERROR, "Model failed: ${e.message?.take(40)}")
+                val msg = (e.message ?: e.javaClass.simpleName).take(60)
+                setState(State.ERROR, "Start failed: $msg")
                 listening.set(false)
+                try {
+                    audioRecord?.release()
+                } catch (_: Exception) {}
+                audioRecord = null
             }
-        }.start()
+        }, "UltronStart").start()
     }
 
     private fun stopListeningInternal() {
@@ -305,13 +323,26 @@ class UltronService : Service() {
     private fun ensureModel() {
         val modelDir = File(filesDir, MODEL_DIR_NAME)
         if (modelDir.exists() && File(modelDir, "am/final.mdl").exists()) {
+            updateNotification("ULTRON", "Loading model...")
             model = Model(modelDir.absolutePath)
             return
         }
         updateNotification("ULTRON", "Downloading offline model (one-time)...")
         val zipFile = File(cacheDir, "vosk-model.zip")
-        downloadFile(MODEL_URL, zipFile)
-        unzip(zipFile, filesDir)
+        if (zipFile.exists() && zipFile.length() < 1000) zipFile.delete()
+        try {
+            downloadFile(MODEL_URL, zipFile)
+        } catch (e: Exception) {
+            zipFile.delete()
+            throw IllegalStateException("Model download failed: ${e.message}")
+        }
+        updateNotification("ULTRON", "Extracting model...")
+        try {
+            unzip(zipFile, filesDir)
+        } catch (e: Exception) {
+            zipFile.delete()
+            throw IllegalStateException("Model unzip failed: ${e.message}")
+        }
         zipFile.delete()
         if (!modelDir.exists()) {
             val candidates = filesDir.listFiles()?.filter { it.isDirectory && it.name.contains("vosk") }
@@ -321,21 +352,45 @@ class UltronService : Service() {
             }
         }
         if (!File(modelDir, "am/final.mdl").exists()) {
-            throw IllegalStateException("Model extract failed")
+            throw IllegalStateException("Model extract failed – am/final.mdl missing")
         }
+        updateNotification("ULTRON", "Loading model...")
         model = Model(modelDir.absolutePath)
     }
 
     private fun downloadFile(urlStr: String, dest: File) {
         val conn = URL(urlStr).openConnection() as HttpURLConnection
-        conn.connectTimeout = 30000
-        conn.readTimeout = 180000
+        conn.instanceFollowRedirects = true
+        conn.connectTimeout = 20000
+        conn.readTimeout = 120000
+        conn.connect()
+        val code = conn.responseCode
+        if (code !in 200..299) {
+            throw IllegalStateException("Download HTTP $code")
+        }
+        val total = conn.contentLengthLong
+        var readTotal = 0L
+        var lastPct = -1
         conn.inputStream.use { input ->
             FileOutputStream(dest).use { output ->
                 val buf = ByteArray(8192)
                 var n: Int
-                while (input.read(buf).also { n = it } != -1) output.write(buf, 0, n)
+                while (input.read(buf).also { n = it } != -1) {
+                    output.write(buf, 0, n)
+                    readTotal += n
+                    if (total > 0) {
+                        val pct = ((readTotal * 100) / total).toInt()
+                        if (pct != lastPct && pct % 10 == 0) {
+                            lastPct = pct
+                            updateNotification("ULTRON", "Downloading model $pct%")
+                        }
+                    }
+                }
             }
+        }
+        if (dest.length() < 1000) {
+            dest.delete()
+            throw IllegalStateException("Download too small (${dest.length()} bytes)")
         }
     }
 
